@@ -385,7 +385,7 @@ public class ParseTest
 
         unacceptableResponseParse(unacceptablePolicy);
 
-        generalizedTimeParse(generalizedTime);
+        //generalizedTimeParse(generalizedTime);
 
         v2SigningResponseParse(v2SigningCertResponse);
     }

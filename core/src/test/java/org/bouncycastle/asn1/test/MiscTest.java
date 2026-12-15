@@ -2,9 +2,12 @@ package org.bouncycastle.asn1.test;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 
 import org.bouncycastle.asn1.ASN1Encodable;
+import org.bouncycastle.asn1.ASN1Enumerated;
 import org.bouncycastle.asn1.ASN1InputStream;
+import org.bouncycastle.asn1.ASN1Integer;
 import org.bouncycastle.asn1.ASN1OutputStream;
 import org.bouncycastle.asn1.ASN1Primitive;
 import org.bouncycastle.asn1.DERIA5String;
@@ -14,8 +17,10 @@ import org.bouncycastle.asn1.misc.NetscapeCertType;
 import org.bouncycastle.asn1.misc.NetscapeRevocationURL;
 import org.bouncycastle.asn1.misc.VerisignCzagExtension;
 import org.bouncycastle.util.encoders.Base64;
+import org.bouncycastle.util.encoders.Hex;
 import org.bouncycastle.util.test.SimpleTestResult;
 import org.bouncycastle.util.test.Test;
+import org.bouncycastle.util.test.TestFailedException;
 import org.bouncycastle.util.test.TestResult;
 
 public class MiscTest
@@ -40,7 +45,95 @@ public class MiscTest
         
         return true;
     }
-    
+
+    private void fail(
+        String message)
+    {
+        throw new TestFailedException(new SimpleTestResult(false, getName() + ": " + message));
+    }
+
+    private void isTrue(
+        String  message,
+        boolean condition)
+    {
+        if (!condition)
+        {
+            fail(message);
+        }
+    }
+
+    public void derIntegerTest()
+        throws Exception
+    {
+        try
+        {
+            new ASN1Integer(new byte[] { 0, 0, 0, 1});
+            fail("no exception for non-minimal integer");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isTrue("wrong exc", "malformed integer".equals(e.getMessage()));
+        }
+
+        try
+        {
+            new ASN1Integer(new byte[] {(byte)0xff, (byte)0x80, 0, 1});
+            fail("no exception for non-minimal negative integer");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isTrue("wrong exc", "malformed integer".equals(e.getMessage()));
+        }
+
+        try
+        {
+            new ASN1Enumerated(new byte[] { 0, 0, 0, 1});
+            fail("no exception for non-minimal enumerated");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isTrue("wrong exc", "malformed enumerated".equals(e.getMessage()));
+        }
+
+        try
+        {
+            new ASN1Enumerated(new byte[] {(byte)0xff, (byte)0x80, 0, 1});
+            fail("no exception for non-minimal negative enumerated");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isTrue("wrong exc", "malformed enumerated".equals(e.getMessage()));
+        }
+
+        // the same non-minimal contents must also be rejected when parsed from an encoding
+        try
+        {
+            ASN1Primitive.fromByteArray(Hex.decode("020400000001"));
+            fail("no exception parsing non-minimal integer");
+        }
+        catch (IOException e)
+        {
+            // expected
+        }
+
+        try
+        {
+            ASN1Primitive.fromByteArray(Hex.decode("0a0400000001"));
+            fail("no exception parsing non-minimal enumerated");
+        }
+        catch (IOException e)
+        {
+            // expected
+        }
+
+        // minimal encodings are still accepted
+        isTrue("zero", new ASN1Integer(new byte[] { 0 }).getValue().intValue() == 0);
+        isTrue("128", new ASN1Integer(new byte[] { 0, (byte)0x80 }).getValue().intValue() == 128);
+        isTrue("-129", new ASN1Integer(new byte[] { (byte)0xff, 0x7f }).getValue().intValue() == -129);
+        isTrue("enum 128", new ASN1Enumerated(new byte[] { 0, (byte)0x80 }).getValue().intValue() == 128);
+        isTrue("parsed 128", ((ASN1Integer)ASN1Primitive.fromByteArray(Hex.decode("02020080"))).getValue().intValue() == 128);
+    }
+
     public TestResult perform()
     {
         byte[]  testIv = { 1, 2, 3, 4, 5, 6, 7, 8 };
@@ -88,8 +181,14 @@ public class MiscTest
                     return new SimpleTestResult(false, getName() + ": Failed hashCode test for " + o);
                 }
             }
-            
+
+            derIntegerTest();
+
             return new SimpleTestResult(true, getName() + ": Okay");
+        }
+        catch (TestFailedException e)
+        {
+            return e.getResult();
         }
         catch (Exception e)
         {
