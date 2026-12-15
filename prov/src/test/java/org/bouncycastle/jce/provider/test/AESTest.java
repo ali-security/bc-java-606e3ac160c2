@@ -4,8 +4,15 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.security.Key;
+import java.security.Provider;
 import java.security.Security;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
 
 import javax.crypto.Cipher;
 import javax.crypto.CipherInputStream;
@@ -15,6 +22,8 @@ import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
+import org.bouncycastle.crypto.engines.AESEngine;
+import org.bouncycastle.crypto.engines.AESFastEngine;
 import org.bouncycastle.crypto.prng.FixedSecureRandom;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.util.encoders.Hex;
@@ -336,6 +345,118 @@ public class AESTest
         }
     }
 
+    /**
+     * CVE-2016-1000339: the provider's AES based ciphers and MACs must not be backed by the
+     * table driven AESFastEngine, whose key dependent table lookups leak the key through the
+     * CPU cache.
+     */
+    private void engineTest()
+        throws Exception
+    {
+        String[][] services = {
+            { "Cipher", "AES" },
+            { "Cipher", NISTObjectIdentifiers.id_aes128_ECB.getId() },
+            { "Cipher", NISTObjectIdentifiers.id_aes128_CBC.getId() },
+            { "Cipher", NISTObjectIdentifiers.id_aes128_OFB.getId() },
+            { "Cipher", NISTObjectIdentifiers.id_aes128_CFB.getId() },
+            { "Cipher", "GCM" },
+            { "Cipher", "CCM" },
+            { "Cipher", "AESWRAP" },
+            { "Cipher", "AESRFC3211WRAP" },
+            { "Cipher", "AESRFC5649WRAP" },
+            { "Cipher", "PBEWITHSHAAND128BITAES-CBC-BC" },
+            { "Cipher", "PBEWITHSHA256AND256BITAES-CBC-BC" },
+            { "Cipher", "PBEWITHMD5AND128BITAES-CBC-OPENSSL" },
+            { "Cipher", "ECIESWITHAES-CBC" },
+            { "Cipher", "DHIESWITHAES-CBC" },
+            { "Mac", "AESCMAC" },
+            { "Mac", "AES-GMAC" },
+            { "Mac", "POLY1305-AES" }
+        };
+
+        Provider bc = Security.getProvider("BC");
+
+        for (int i = 0; i != services.length; i++)
+        {
+            String name = services[i][0] + "." + services[i][1];
+            Provider.Service service = bc.getService(services[i][0], services[i][1]);
+
+            if (service == null)
+            {
+                fail("no service found for " + name);
+            }
+
+            List engines = new ArrayList();
+
+            findAESEngines(service.newInstance(null), new IdentityHashMap(), engines, 0);
+
+            if (engines.isEmpty())
+            {
+                fail("no AES engine found in " + name);
+            }
+
+            for (int j = 0; j != engines.size(); j++)
+            {
+                if (engines.get(j) instanceof AESFastEngine)
+                {
+                    fail(name + " is backed by the table driven AESFastEngine");
+                }
+            }
+        }
+
+        // a mode set on the ECB cipher wraps the provider's base engine
+        Cipher c = Cipher.getInstance("AES/CBC/PKCS5Padding", "BC");
+        Key key = new SecretKeySpec(Hex.decode("000102030405060708090a0b0c0d0e0f"), "AES");
+
+        c.init(Cipher.ENCRYPT_MODE, key, new IvParameterSpec(new byte[16]));
+        byte[] enc = c.doFinal(Hex.decode("00112233445566778899aabbccddeeff"));
+
+        c.init(Cipher.DECRYPT_MODE, key, new IvParameterSpec(new byte[16]));
+        if (!areEqual(Hex.decode("00112233445566778899aabbccddeeff"), c.doFinal(enc)))
+        {
+            fail("AES/CBC round trip failed");
+        }
+    }
+
+    private void findAESEngines(Object obj, Map seen, List engines, int depth)
+        throws IllegalAccessException
+    {
+        if (obj == null || depth > 10 || seen.containsKey(obj))
+        {
+            return;
+        }
+        seen.put(obj, obj);
+
+        if (obj instanceof AESEngine || obj instanceof AESFastEngine)
+        {
+            engines.add(obj);
+            return;
+        }
+
+        if (!obj.getClass().getName().startsWith("org.bouncycastle."))
+        {
+            return;
+        }
+
+        for (Class c = obj.getClass(); c != null; c = c.getSuperclass())
+        {
+            Field[] fields = c.getDeclaredFields();
+
+            for (int i = 0; i != fields.length; i++)
+            {
+                Field f = fields[i];
+
+                if (Modifier.isStatic(f.getModifiers()) || f.getType().isPrimitive())
+                {
+                    continue;
+                }
+
+                f.setAccessible(true);
+                findAESEngines(f.get(obj), seen, engines, depth + 1);
+            }
+        }
+    }
+
     public void performTest()
         throws Exception
     {
@@ -411,6 +532,7 @@ public class AESTest
         ccmTest();
         gcmTest();
         ocbTest();
+        engineTest();
     }
 
     public static void main(

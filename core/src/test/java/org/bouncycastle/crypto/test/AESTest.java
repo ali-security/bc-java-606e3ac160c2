@@ -1,5 +1,6 @@
 package org.bouncycastle.crypto.test;
 
+import java.lang.reflect.Field;
 import java.security.SecureRandom;
 
 import org.bouncycastle.crypto.BlockCipher;
@@ -7,6 +8,7 @@ import org.bouncycastle.crypto.BufferedBlockCipher;
 import org.bouncycastle.crypto.CipherParameters;
 import org.bouncycastle.crypto.InvalidCipherTextException;
 import org.bouncycastle.crypto.engines.AESEngine;
+import org.bouncycastle.crypto.engines.AESLightEngine;
 import org.bouncycastle.crypto.modes.CBCBlockCipher;
 import org.bouncycastle.crypto.modes.CFBBlockCipher;
 import org.bouncycastle.crypto.modes.OFBBlockCipher;
@@ -388,6 +390,118 @@ public class AESTest
         }
     }
 
+    /**
+     * CVE-2016-1000339: the final round must not index the shared static S-box tables
+     * directly, each engine works from its own copy of S (encryption) or Si (decryption).
+     */
+    private void testInstanceSBox()
+        throws Exception
+    {
+        Field sField;
+        try
+        {
+            sField = AESEngine.class.getDeclaredField("s");
+        }
+        catch (NoSuchFieldException e)
+        {
+            fail("AESEngine final round still uses the shared static S-box tables");
+            return;
+        }
+        sField.setAccessible(true);
+
+        Field sBoxField = AESEngine.class.getDeclaredField("S");
+        sBoxField.setAccessible(true);
+        Field siBoxField = AESEngine.class.getDeclaredField("Si");
+        siBoxField.setAccessible(true);
+
+        byte[] sBox = (byte[])sBoxField.get(null);
+        byte[] siBox = (byte[])siBoxField.get(null);
+
+        KeyParameter key = new KeyParameter(Hex.decode("000102030405060708090a0b0c0d0e0f"));
+        byte[] plain = Hex.decode("00112233445566778899aabbccddeeff");
+        byte[] cipher = Hex.decode("69c4e0d86a7b0430d8cdb78070b4c55a");
+        byte[] out = new byte[16];
+
+        AESEngine engine = new AESEngine();
+
+        engine.init(true, key);
+
+        byte[] encSBox = (byte[])sField.get(engine);
+        if (encSBox == null || encSBox == sBox || !areEqual(encSBox, sBox))
+        {
+            fail("encryption S-box is not a per-instance copy of S");
+        }
+
+        engine.processBlock(plain, 0, out, 0);
+        if (!areEqual(cipher, out))
+        {
+            fail("per-instance S-box encryption failed");
+        }
+
+        engine.init(false, key);
+
+        byte[] decSBox = (byte[])sField.get(engine);
+        if (decSBox == null || decSBox == siBox || !areEqual(decSBox, siBox))
+        {
+            fail("decryption S-box is not a per-instance copy of Si");
+        }
+
+        engine.processBlock(cipher, 0, out, 0);
+        if (!areEqual(plain, out))
+        {
+            fail("per-instance S-box decryption failed");
+        }
+
+        AESEngine other = new AESEngine();
+
+        other.init(false, key);
+        if (sField.get(other) == decSBox)
+        {
+            fail("S-box copy shared between engine instances");
+        }
+    }
+
+    /**
+     * cross check the engine against the table free AESLightEngine, switching direction
+     * on the same instance so the per-instance S-box is swapped between S and Si.
+     */
+    private void testAgainstLightEngine()
+    {
+        SecureRandom random = new SecureRandom();
+        AESEngine engine = new AESEngine();
+        AESLightEngine light = new AESLightEngine();
+        int[] keySizes = { 16, 24, 32 };
+        byte[] block = new byte[16];
+        byte[] out = new byte[16];
+        byte[] expected = new byte[16];
+
+        for (int k = 0; k != keySizes.length; k++)
+        {
+            for (int i = 0; i != 200; i++)
+            {
+                byte[] keyBytes = new byte[keySizes[k]];
+
+                random.nextBytes(keyBytes);
+                random.nextBytes(block);
+
+                KeyParameter key = new KeyParameter(keyBytes);
+                boolean forEncryption = (i & 1) == 0;
+
+                engine.init(forEncryption, key);
+                light.init(forEncryption, key);
+
+                engine.processBlock(block, 0, out, 0);
+                light.processBlock(block, 0, expected, 0);
+
+                if (!areEqual(expected, out))
+                {
+                    fail("AESEngine/AESLightEngine mismatch, key " + new String(Hex.encode(keyBytes))
+                        + (forEncryption ? " encrypting " : " decrypting ") + new String(Hex.encode(block)));
+                }
+            }
+        }
+    }
+
     public void performTest()
         throws Exception
     {
@@ -432,6 +546,9 @@ public class AESTest
         testNullCFB();
 
         skipTest();
+
+        testInstanceSBox();
+        testAgainstLightEngine();
     }
 
     public static void main(
